@@ -1,0 +1,55 @@
+name: Test image
+
+# Publishes a throwaway image from a feature branch so it can be run against a
+# real Radarr before the change is proposed upstream. Mirrors the build-and-push
+# job in ci.yml, but targets whichever fork it runs in and tags by branch name.
+on:
+    push:
+        branches: ['test-image/**']
+    workflow_dispatch:
+
+concurrency:
+    group: test-image-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+    packages: write
+
+jobs:
+    build-and-push:
+        name: Build and Push Test Image
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Install Nix
+              uses: DeterminateSystems/nix-installer-action@v13
+
+            # Only affects build time, so never let it fail the run
+            - name: Setup Nix cache
+              continue-on-error: true
+              uses: DeterminateSystems/magic-nix-cache-action@v7
+
+            - name: Build Docker image
+              run: |
+                  nix build .#dockerImage --print-build-logs
+                  docker load < result
+
+            - name: Log in to GitHub Container Registry
+              uses: docker/login-action@v3
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Push Docker image
+              run: |
+                  # The flake names the image after the upstream repo, so retag
+                  # it for whoever is running this, under the branch's own tag
+                  image="ghcr.io/${{ github.repository_owner }}/doplarr_rs"
+                  tag="$(echo "${GITHUB_REF_NAME#test-image/}" | tr '/' '-')"
+                  docker tag ghcr.io/activexray/doplarr_rs:latest "$image:$tag"
+                  docker push "$image:$tag"
+                  echo "Pushed $image:$tag" >> "$GITHUB_STEP_SUMMARY"
